@@ -32,14 +32,23 @@ jobs:
           node --check serve_app.js
       - name: Build portable bundle
         run: python build.py
-      - name: Verify and archive
-        shell: pwsh
+      - name: Verify executable
+        shell: bash
+        run: dist/blink2video/blink2video.exe --help
+      - name: Archive portable bundle
+        shell: bash
         run: |
-          & dist/blink2video/blink2video.exe --help
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path dist/blink2video -DestinationPath dist/blink2video-multi-live-windows.zip
-          (Get-FileHash dist/blink2video-multi-live-windows.zip -Algorithm SHA256).Hash | Set-Content dist/blink2video-multi-live-windows.zip.sha256
+          set -euo pipefail
+          cd dist
+          test -f blink2video/blink2video.exe
+          7z a -tzip blink2video-multi-live-windows.zip blink2video
+          test -s blink2video-multi-live-windows.zip
+          sha256sum blink2video-multi-live-windows.zip > blink2video-multi-live-windows.zip.sha256
+          ls -lh blink2video-multi-live-windows.zip*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: blink2video-multi-live-windows
-          path: dist/blink2video-multi-live-windows.zip*
+          path: |
+            dist/blink2video-multi-live-windows.zip
+            dist/blink2video-multi-live-windows.zip.sha256
+          if-no-files-found: error
