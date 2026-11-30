@@ -890,7 +890,7 @@ function render() {
   // lisent toujours pas.
   $("filtreButton").hidden = kind === "live";
   // La ronde n'a de sens que dans le direct, et ne lui survit pas.
-  $("rondeButton").hidden = kind !== "live";
+  $("rondeButton").hidden = kind !== "live" || (typeof multiLiveEnabled === "function" && multiLiveEnabled());
   if (kind !== "live") arreterRonde();
   $("periodeSection").hidden = !carteClips;
   // Grouper par jour n'a de sens que pour les journalieres : hebdomadaires
@@ -935,7 +935,7 @@ async function loadSystem(force) {
   // Ronde en cours à la fermeture de la page : elle reprend une fois les
   // caméras connues, pas avant (sans elles, elle attendrait 30 s sur
   // « aucune caméra »).
-  if (rondeAReprendre && $("view").value === "live" && !system.error) {
+  if (rondeAReprendre && $("view").value === "live" && !system.error && !multiLiveEnabled()) {
     rondeAReprendre = false;
     demarrerRonde();
   }
@@ -1261,6 +1261,13 @@ function renderLive() {
     (n, s) => n + camerasVisibles(s).filter((c) => c.armed).length, 0);
   $("count").textContent = tf("live.count", { n: cameras, m: armed });
 
+  if (typeof multiLiveEnabled === "function" && multiLiveEnabled()) {
+    renderMultiLivePanel(system.systems.flatMap(s =>
+      camerasVisibles(s).map(c => ({ c, armed: s.armed }))));
+    if (rafraichirVignettes) actualiserVignettes();
+    rafraichirVignettes = false;
+    return;
+  }
   $("list").innerHTML = system.systems.map((s) => `
     <h2>
       ${h(s.name)}
@@ -1951,6 +1958,267 @@ function multiLiveEnabled() {
   return typeof location !== "undefined" &&
     location.hash === "#multi-live" && !!(system && system.webrtc);
 }
+
+
+/* Multi Live V3: preserve the existing video elements and their sessions.
+   The panorama is a local, manually calibrated planar blend, not a
+   guaranteed optical 180-degree reconstruction. No video leaves the page. */
+const MULTI_VIEW_CAL = "blink2video.multiViewCalibration.v1";
+let multiViewPair = [];
+let multiViewMode = "dual";
+let multiViewFrame = 0;
+let multiViewStartGeneration = 0;
+let multiViewCalibration = { overlap: 15, offset: 0, scale: 100, swap: false };
+try {
+  const saved = JSON.parse(localStorage.getItem(MULTI_VIEW_CAL) || "null");
+  if (saved && typeof saved === "object") {
+    for (const [key, min, max] of [["overlap", 0, 60], ["offset", -25, 25], ["scale", 75, 125]]) {
+      if (Number.isFinite(saved[key])) multiViewCalibration[key] = Math.min(max, Math.max(min, saved[key]));
+    }
+    multiViewCalibration.swap = saved.swap === true;
+  }
+} catch (_) { /* browser-local calibration only */ }
+
+function multiViewSave() {
+  try { localStorage.setItem(MULTI_VIEW_CAL, JSON.stringify(multiViewCalibration)); } catch (_) {}
+}
+
+function renderMultiLivePanel(entries) {
+  const list = $("list");
+  multiViewStartGeneration++;
+  if (multiViewFrame) cancelAnimationFrame(multiViewFrame);
+  multiViewFrame = 0;
+  // Exactly two explicitly selected cameras are used by the panorama.
+  const defaultPair = entries.slice(0, 2).map(e => e.c.key);
+  multiViewPair = multiViewPair.length === 2 &&
+    multiViewPair.every(key => entries.some(e => e.c.key === key)) ? multiViewPair : defaultPair;
+  const options = entries.map(e => '<option value="' + h(e.c.key) + '">' + h(e.c.name) + '</option>').join("");
+  list.innerHTML = '<section id="multiViewPanel" aria-label="Multi Live">' +
+    '<div class="multi-toolbar"><strong>Multi Live V3</strong>' +
+    '<label>Left <select id="multiLeft">' + options + '</select></label>' +
+    '<label>Right <select id="multiRight">' + options + '</select></label>' +
+    '<button id="multiStart">Start both</button><button id="multiStop">Stop both</button>' +
+    '<button id="multiDual">Dual View</button><button id="multiPano">Panorama (beta)</button>' +
+    '<button id="multiTV">TV Mode</button></div>' +
+    '<div id="multiCalibration" class="multi-toolbar" hidden>' +
+    '<label>Overlap <input id="multiOverlap" type="range" min="0" max="60" step="1"><output id="multiOverlapValue"></output></label>' +
+    '<label>Vertical <input id="multiOffset" type="range" min="-25" max="25" step="1"><output id="multiOffsetValue"></output></label>' +
+    '<label>Right scale <input id="multiScale" type="range" min="75" max="125" step="1"><output id="multiScaleValue"></output></label>' +
+    '<button id="multiSwap">Swap</button><button id="multiReset">Reset</button></div>' +
+    '<div id="multiStatus" role="status" aria-live="polite"></div>' +
+    '<div id="multiGrid" class="multi-grid">' +
+    entries.map(e => cameraCard(e.c, e.armed)).join("") + '</div>' +
+    '<div id="multiCanvasWrap" hidden><canvas id="multiCanvas" width="1280" height="540" aria-label="Experimental panorama"></canvas></div>' +
+    '<button id="multiExitTV" hidden>Exit TV</button></section>';
+  if (multiViewPair.length === 2) {
+    $("multiLeft").value = multiViewPair[0];
+    $("multiRight").value = multiViewPair[1];
+  }
+  $("multiLeft").onchange = $("multiRight").onchange = () => {
+    const pair = [$("multiLeft").value, $("multiRight").value];
+    if (!pair[0] || !pair[1] || pair[0] === pair[1] || nomsDirectsActifs().length) {
+      $("multiLeft").value = multiViewPair[0] || "";
+      $("multiRight").value = multiViewPair[1] || "";
+      $("multiStatus").textContent = "Choose two different cameras after stopping live view.";
+      return;
+    }
+    multiViewPair = pair;
+    multiViewApplyOrder();
+  };
+  $("multiStart").onclick = multiViewStartBoth;
+  $("multiStop").onclick = () => {
+    multiViewStartGeneration++;
+    for (const key of nomsDirectsActifs()) stopWatch(key);
+  };
+  $("multiDual").onclick = () => multiViewSetMode("dual");
+  $("multiPano").onclick = () => multiViewSetMode("panorama");
+  $("multiTV").onclick = multiViewEnterTV;
+  $("multiExitTV").onclick = multiViewExitTV;
+  for (const [id, key] of [["multiOverlap", "overlap"], ["multiOffset", "offset"], ["multiScale", "scale"]]) {
+    $(id).oninput = () => {
+      multiViewCalibration[key] = Number($(id).value);
+      multiViewUpdateControls();
+      multiViewSave();
+    };
+  }
+  $("multiSwap").onclick = () => {
+    multiViewCalibration.swap = !multiViewCalibration.swap;
+    multiViewApplyOrder();
+    multiViewSave();
+  };
+  $("multiReset").onclick = () => {
+    multiViewCalibration = { overlap: 15, offset: 0, scale: 100, swap: false };
+    multiViewUpdateControls();
+    multiViewApplyOrder();
+    multiViewSave();
+  };
+  $("multiStart").disabled = entries.length < 2;
+  $("multiPano").disabled = entries.length < 2;
+  // Rotation is single-stream by design; do not combine it with this mode.
+  $("rondeButton").hidden = true;
+  multiViewUpdateControls();
+  multiViewApplyOrder();
+  multiViewSetMode(multiViewMode);
+}
+
+function multiViewUpdateControls() {
+  for (const [id, key] of [["multiOverlap", "overlap"], ["multiOffset", "offset"], ["multiScale", "scale"]]) {
+    $(id).value = multiViewCalibration[key];
+    $(id + "Value").textContent = multiViewCalibration[key] + "%";
+  }
+}
+
+function multiViewOrderedPair() {
+  return multiViewCalibration.swap ? [...multiViewPair].reverse() : [...multiViewPair];
+}
+
+function multiViewApplyOrder() {
+  const pair = multiViewOrderedPair();
+  for (const card of $("multiGrid").children) {
+    const live = card.querySelector(".live");
+    const index = pair.findIndex(key => live && live.id === "live-" + cssId(key));
+    card.hidden = pair.length === 2 && index < 0;
+    card.style.order = index < 0 ? 2 : index;
+  }
+}
+
+function multiViewVideo(key) {
+  return key && $("live-" + cssId(key))?.querySelector("video");
+}
+
+function multiViewReady(video) {
+  return !!(video && !video.paused && !video.ended && video.readyState >= 2 &&
+    video.videoWidth > 0 && video.videoHeight > 0);
+}
+
+async function multiViewStartBoth() {
+  if (multiViewPair.length !== 2) return;
+  const generation = ++multiViewStartGeneration;
+  const [first, second] = multiViewOrderedPair();
+  if (!nomsDirectsActifs().includes(first)) watchLive(first);
+  // Serialize startup without waiting for the first session to end.
+  const deadline = Date.now() + 90000;
+  while (!multiViewReady(multiViewVideo(first)) && Date.now() < deadline) {
+    if (generation !== multiViewStartGeneration || !$("multiViewPanel") ||
+        !nomsDirectsActifs().includes(first)) return;
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  if (generation !== multiViewStartGeneration || !$("multiViewPanel")) return;
+  if (!multiViewReady(multiViewVideo(first))) {
+    $("multiStatus").textContent = "First camera has not started. Retry manually.";
+    return;
+  }
+  if (!nomsDirectsActifs().includes(second)) watchLive(second);
+}
+
+function multiViewSetMode(mode) {
+  const panel = $("multiViewPanel");
+  if (!panel) return;
+  multiViewMode = mode === "panorama" && multiViewPair.length === 2 ? "panorama" : "dual";
+  const pano = multiViewMode === "panorama";
+  panel.classList.toggle("panorama", pano);
+  $("multiCalibration").hidden = !pano;
+  $("multiCanvasWrap").hidden = !pano;
+  $("multiDual").classList.toggle("primary", !pano);
+  $("multiPano").classList.toggle("primary", pano);
+  $("multiStatus").textContent = pano ? "Manual alignment — experimental panorama, not optical 180°." : "";
+  if (multiViewFrame) cancelAnimationFrame(multiViewFrame);
+  multiViewFrame = 0;
+  if (pano) multiViewDraw();
+}
+
+function multiViewGeometry(leftRatio, rightRatio, calibration, height = 540) {
+  const lw = Math.round(height * leftRatio);
+  const rh = Math.round(height * calibration.scale / 100);
+  const rw = Math.round(rh * rightRatio);
+  const overlap = Math.min(lw - 1, rw - 1,
+    Math.max(0, Math.round(Math.min(lw, rw) * calibration.overlap / 100)));
+  const dy = Math.round(height * calibration.offset / 100 + (height - rh) / 2);
+  return { lw, rh, rw, overlap, dy, rx: lw - overlap,
+    width: lw + rw - overlap, height };
+}
+
+function multiViewDraw() {
+  const canvas = $("multiCanvas");
+  if (!canvas || multiViewMode !== "panorama" || !$("multiViewPanel")) {
+    multiViewFrame = 0;
+    return;
+  }
+  const [left, right] = multiViewOrderedPair().map(multiViewVideo);
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    $("multiStatus").textContent = "Canvas unavailable. Use Dual View.";
+    return;
+  }
+  if (multiViewReady(left) && multiViewReady(right)) {
+    const g = multiViewGeometry(left.videoWidth / left.videoHeight,
+      right.videoWidth / right.videoHeight, multiViewCalibration);
+    if (canvas.width !== g.width) canvas.width = g.width;
+    if (canvas.height !== g.height) canvas.height = g.height;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, g.width, g.height);
+    ctx.drawImage(left, 0, 0, g.lw, g.height);
+    // Blend strips from the overlapping part of the second video.
+    // No frozen thumbnail is substituted for an unavailable live stream.
+    if (g.overlap > 0) {
+      const strip = 4;
+      for (let x = 0; x < g.overlap; x += strip) {
+        const w = Math.min(strip, g.overlap - x);
+        ctx.globalAlpha = (x + w / 2) / g.overlap;
+        ctx.drawImage(right, x * right.videoWidth / g.rw, 0,
+          w * right.videoWidth / g.rw, right.videoHeight,
+          g.rx + x, g.dy, w, g.rh);
+      }
+    }
+    ctx.globalAlpha = 1;
+    const remaining = g.rw - g.overlap;
+    ctx.drawImage(right, g.overlap * right.videoWidth / g.rw, 0,
+      remaining * right.videoWidth / g.rw, right.videoHeight,
+      g.rx + g.overlap, g.dy, remaining, g.rh);
+    $("multiStatus").textContent = "Both streams ready · manual panorama";
+  } else {
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#ddd";
+    ctx.font = "24px system-ui";
+    ctx.textAlign = "center";
+    ctx.fillText("Waiting for both live cameras…", canvas.width / 2, canvas.height / 2);
+    $("multiStatus").textContent = "Waiting for both cameras. Check Dual View if a stream fails.";
+  }
+  multiViewFrame = requestAnimationFrame(multiViewDraw);
+}
+
+function multiViewEnterTV() {
+  const panel = $("multiViewPanel");
+  if (!panel) return;
+  panel.classList.add("multi-tv");
+  $("multiExitTV").hidden = false;
+  const request = panel.requestFullscreen || panel.webkitRequestFullscreen;
+  if (request) {
+    try {
+      const result = request.call(panel);
+      if (result && result.catch) result.catch(() => {});
+    } catch (_) { /* CSS viewport fallback remains available */ }
+  }
+}
+
+function multiViewExitTV() {
+  const panel = $("multiViewPanel");
+  if (!panel) return;
+  panel.classList.remove("multi-tv");
+  $("multiExitTV").hidden = true;
+  if ((document.fullscreenElement || document.webkitFullscreenElement) === panel) {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (exit) exit.call(document);
+  }
+}
+
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && $("multiViewPanel")?.classList.contains("multi-tv")) multiViewExitTV();
+});
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement && $("multiViewPanel")?.classList.contains("multi-tv")) multiViewExitTV();
+});
 
 async function watchLive(name) {
   // Enregistrer le choix avant toute attente. Un clic plus récent invalide
@@ -4405,7 +4673,7 @@ document.querySelectorAll("[data-lang-btn]").forEach((button) => {
 // vécu en conditions réelles : la page « repassait en Direct toute seule »).
 // Depuis l'issue #40, c'est la dernière vue de ce navigateur, posée de la même
 // façon avant tout rendu : menu et contenu restent d'accord.
-$("view").value = restaurerVue();
+$("view").value = location.hash === "#multi-live" ? "live" : restaurerVue();
 // La ronde ne reprend pas derrière la connexion ou la première configuration,
 // qui attendent quelqu'un devant l'écran.
 rondeAReprendre = $("view").value === "live" && rondeEtaitEnCours()
