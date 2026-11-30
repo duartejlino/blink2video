@@ -5102,7 +5102,7 @@ __CSS__
 <body>
 <header>
   <h1>__ENTETE__<span class="v">__VERSION__ (<span id="pidServeur"></span>)</span></h1>
-  <a class="act" href="/?mode=multi#multi-live" title="Open the experimental two-camera view">Multi Live V3.1</a>
+  <a class="act" href="/?mode=multi#multi-live" title="Open the experimental two-camera view">Multi Live V3.2</a>
   <select id="view">
     <option value="live" data-i18n="view.live">Directs Vues</option>
     <option value="direct" data-i18n="view.direct">Directs Enregistrements</option>
