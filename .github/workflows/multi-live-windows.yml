@@ -6,11 +6,16 @@ on:
       - 'multi_live.py'
       - 'serve.py'
       - 'serve_app.js'
+      - 'serve_style.css'
+      - 'test_multi_view_geometry.js'
       - 'test_multi_live.py'
       - '.github/workflows/multi-live-windows.yml'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: multi-live-windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     if: github.event_name == 'workflow_dispatch' || github.head_ref == 'feature/multi-live'
@@ -30,6 +35,7 @@ jobs:
           python -m unittest -v test_multi_live
           python -m py_compile multi_live.py serve.py
           node --check serve_app.js
+          node test_multi_view_geometry.js
       - name: Build portable bundle
         run: python build.py
       - name: Verify executable
