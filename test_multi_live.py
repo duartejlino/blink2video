@@ -24,10 +24,10 @@ class MultiLiveGateTests(unittest.TestCase):
             lambda: self.events.append("last"),
         )
 
-    def test_two_distinct_networks_and_independent_release(self):
-        self.assertTrue(self.gate.acquire("a", "network1"))
-        self.assertTrue(self.gate.acquire("b", "network2"))
-        self.assertFalse(self.gate.acquire("c", "network3"))
+    def test_two_distinct_cameras_and_independent_release(self):
+        self.assertTrue(self.gate.acquire("a", "camera1"))
+        self.assertTrue(self.gate.acquire("b", "camera2"))
+        self.assertFalse(self.gate.acquire("c", "camera3"))
         self.assertFalse(self.slot.acquire(blocking=False))
         self.assertTrue(self.gate.release("a"))
         self.assertFalse(self.gate.release("a"))
@@ -39,19 +39,35 @@ class MultiLiveGateTests(unittest.TestCase):
         self.assertEqual(self.events, ["hub acquired", "first",
                                        "hub released", "last"])
 
-    def test_duplicate_network_and_invalid_identity(self):
+    def test_duplicate_camera_and_invalid_identity(self):
         self.assertFalse(self.gate.acquire("a", ""))
-        self.assertTrue(self.gate.acquire("a", "network1"))
-        self.assertFalse(self.gate.acquire("b", "network1"))
-        self.assertFalse(self.gate.acquire("a", "network2"))
+        self.assertTrue(self.gate.acquire("a", "camera1"))
+        self.assertFalse(self.gate.acquire("b", "camera1"))
+        self.assertFalse(self.gate.acquire("a", "camera2"))
         self.assertTrue(self.gate.release("a"))
+
+    def test_paired_cameras_and_specific_refusal_reasons(self):
+        # Distinct camera keys, even when both devices share a network.
+        self.assertIsNone(self.gate.try_acquire("a", "shared-network/camera1"))
+        self.assertIsNone(self.gate.try_acquire("b", "shared-network/camera2"))
+        self.assertEqual(self.gate.try_acquire("a", "camera3"), "duplicate session")
+        self.assertEqual(self.gate.try_acquire("c", "shared-network/camera1"),
+                         "camera already has an active session")
+        self.assertEqual(self.gate.try_acquire("c", "camera3"),
+                         "maximum two active cameras")
+        self.gate.release("a")
+        self.gate.release("b")
+        self.assertTrue(self.slot.acquire(blocking=False))
+        self.assertEqual(self.gate.try_acquire("c", "camera3"),
+                         "another operation holds the module lease")
+        self.slot.release()
 
     def test_ordinary_operation_is_exclusive(self):
         self.assertTrue(self.slot.acquire(blocking=False))
-        self.assertFalse(self.gate.acquire("a", "network1"))
+        self.assertFalse(self.gate.acquire("a", "camera1"))
         self.assertEqual(self.events, [])
         self.slot.release()
-        self.assertTrue(self.gate.acquire("a", "network1"))
+        self.assertTrue(self.gate.acquire("a", "camera1"))
         self.gate.release("a")
 
     def test_failed_hub_acquisition_releases_slot(self):
@@ -62,7 +78,7 @@ class MultiLiveGateTests(unittest.TestCase):
 
         gate = MultiLiveGate(self.slot, broken_hub)
         with self.assertRaises(RuntimeError):
-            gate.acquire("a", "network1")
+            gate.acquire("a", "camera1")
         self.assertTrue(self.slot.acquire(blocking=False))
         self.slot.release()
 
