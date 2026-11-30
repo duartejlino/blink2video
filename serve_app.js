@@ -1945,10 +1945,26 @@ async function attendreModuleLibre(signal) {
   }
 }
 
+// Explicit opt-in, on a WebRTC-capable configuration only. Hash is local
+// to the browser; the existing authenticated POST carries the mode.
+function multiLiveEnabled() {
+  return typeof location !== "undefined" &&
+    location.hash === "#multi-live" && !!(system && system.webrtc);
+}
+
 async function watchLive(name) {
   // Enregistrer le choix avant toute attente. Un clic plus récent invalide
   // aussi les demandes dont /attente-module n'a pas encore répondu.
-  for (const autre of nomsDirectsActifs()) stopWatch(autre);
+  const multi = multiLiveEnabled();
+  if (multi) {
+    if (nomsDirectsActifs().includes(name)) return;
+    if (nomsDirectsActifs().length >= 2) {
+      alert("Multi Live: stop one camera before opening another.");
+      return;
+    }
+  } else {
+    for (const autre of nomsDirectsActifs()) stopWatch(autre);
+  }
   const controller = new AbortController();
   LIVE_PENDING[name] = controller;
   const autoStopSeconds = Number(system && system.live_auto_stop_seconds) || 0;
@@ -1968,7 +1984,7 @@ async function watchLive(name) {
               data-name="${h(name)}">${h(t("watch.stop"))}</button>`;
   }
   try {
-    await attendreModuleLibre(controller.signal);
+    if (!multi) await attendreModuleLibre(controller.signal);
     if (controller.signal.aborted || LIVE_PENDING[name] !== controller) return;
     // Ces fonctions installent leur contrôleur avant leur première attente :
     // la grille reste protégée quand LIVE_PENDING est retiré dans le finally.
@@ -2194,6 +2210,7 @@ async function tenterWebRTC(name, video, signal, essai, surLecture = () => {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         sdp: pc.localDescription.sdp, type: pc.localDescription.type, essai, session_id: sessionId,
+        ...(multiLiveEnabled() ? { multi_live: true } : {}),
       }),
       signal: controller.signal,
     }), controller.signal);
@@ -2727,6 +2744,7 @@ document.addEventListener("keydown", (event) => {
 // ENREGISTREMENT_DIRECT_ACTIF au début de chaque nouveau direct (serve.py),
 // un bouton neuf ne peut donc jamais démarrer déjà actif.
 function recordBtn(name) {
+  if (multiLiveEnabled()) return "";
   return `<button class="watch record" data-action="toggle-record" data-name="${h(name)}"
                    title="${h(t("live.record.title"))}">${h(t("live.record.start"))}</button>`;
 }
