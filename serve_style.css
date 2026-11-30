@@ -244,3 +244,37 @@
   .selectionPage { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:12px 0 4px; }
   .selectionPage .act { margin-left:0; display:inline-flex; align-items:center; gap:5px; cursor:pointer; }
   .selectionPage input { margin:0; cursor:pointer; }
+
+/* Multi Live V3: isolated layout, never changes ordinary live cards. */
+#multiViewPanel { position:relative; padding:16px 0; }
+#multiViewPanel .multi-toolbar { display:flex; flex-wrap:wrap; align-items:center;
+  gap:10px; padding:8px 0; }
+#multiViewPanel .multi-toolbar label { gap:6px; }
+#multiViewPanel .multi-toolbar input[type=range] { width:110px; }
+#multiViewPanel .multi-toolbar output { min-width:38px; font-variant-numeric:tabular-nums; }
+#multiStatus { color:var(--dim); min-height:24px; font-size:13px; padding:3px 0; }
+#multiGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+#multiGrid .card { min-width:0; }
+#multiGrid .meta { flex-wrap:wrap; }
+#multiViewPanel.panorama #multiGrid { position:absolute; width:4px; height:4px;
+  overflow:hidden; opacity:0; pointer-events:none; }
+#multiCanvasWrap { background:#000; width:100%; display:flex; align-items:center;
+  justify-content:center; min-height:160px; }
+#multiCanvas { display:block; max-width:100%; width:auto; height:auto; object-fit:contain; }
+#multiViewPanel.multi-tv { position:fixed; inset:0; z-index:200; padding:0;
+  background:#000; display:flex; flex-direction:column; justify-content:center;
+  overflow:hidden; width:100%; height:100%; }
+#multiViewPanel.multi-tv .multi-toolbar { display:none !important; }
+#multiViewPanel.multi-tv #multiStatus { position:absolute; left:12px; bottom:6px;
+  z-index:2; background:rgba(0,0,0,.7); padding:3px 8px; }
+#multiViewPanel.multi-tv #multiGrid { gap:2px; width:100%; }
+#multiViewPanel.multi-tv .card { border:0; border-radius:0; background:#000; }
+#multiViewPanel.multi-tv .meta, #multiViewPanel.multi-tv .watch { display:none; }
+#multiViewPanel.multi-tv #multiCanvasWrap { height:100%; }
+#multiViewPanel.multi-tv #multiCanvas { max-height:100vh; max-width:100vw; }
+#multiExitTV { position:absolute; right:12px; top:12px; z-index:3; opacity:.75; }
+#multiExitTV:focus, #multiExitTV:hover { opacity:1; }
+@media(max-width:650px) {
+  #multiGrid { grid-template-columns:1fr; }
+  #multiViewPanel.multi-tv #multiGrid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

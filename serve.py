@@ -454,6 +454,8 @@ def _verrou_miniature(cle: str) -> threading.Lock:
 # Il ne couvre évidemment pas un autre client, l'application mobile par
 # exemple : là seul le refus renseigne, d'où la reprise avec attente croissante
 # côté blink2video.py.
+from multi_live import MultiLiveGate
+
 MODULE_SLOT = threading.Semaphore(1)
 # Diagnostic seul : dit qui tient MODULE_SLOT et depuis quand, pour qu'un 409
 # distingue « occupé, ça va se libérer » d'« occupé depuis 20 minutes, ça sent
@@ -496,6 +498,7 @@ ENREGISTREMENT_DIRECT_ACTIF = threading.Event()
 # pc. L'identifiant aléatoire vient de l'onglet et change à chaque tentative.
 # Le verrou protège les transitions entre les threads HTTP et BLINK.loop.
 DIRECT_WEBRTC_SESSION: dict = {}
+MULTI_WEBRTC_SESSIONS: dict = {}
 DIRECT_WEBRTC_SESSION_LOCK = threading.Lock()
 # Même rôle pour MSE, en plus simple : send_live_mse() tourne en code
 # synchrone dans son propre thread HTTP, pas sur une boucle asyncio - pas de
@@ -540,7 +543,8 @@ def _demander_arret_direct(session_id: str) -> bool:
     with DIRECT_WEBRTC_SESSION_LOCK:
         DIRECT_ARRETS_RECENTS[session_id] = time.monotonic() + DIRECT_ARRET_TTL_SECONDS
         _purger_arrets_direct()
-        webrtc_holder = DIRECT_WEBRTC_SESSION.get("session")
+        webrtc_holder = (MULTI_WEBRTC_SESSIONS.get(session_id)
+                         or DIRECT_WEBRTC_SESSION.get("session"))
         if webrtc_holder is not None and webrtc_holder["session_id"] != session_id:
             webrtc_holder = None
         mse_holder = DIRECT_MSE_SESSION.get("session")
@@ -579,6 +583,14 @@ def _slot_pris(quoi: str, name: str = "") -> None:
 
 def _slot_rendu() -> None:
     MODULE_SLOT_INFO.clear()
+
+
+MULTI_LIVE_GATE = MultiLiveGate(
+    MODULE_SLOT,
+    lambda: blink_engine.hub_lock("multi-live", attente=ATTENTE_HUB_MAX_SECONDS),
+    lambda: _slot_pris("direct WebRTC", "Multi Live"),
+    _slot_rendu,
+)
 
 
 def _slot_occupe_message() -> str:
@@ -3264,9 +3276,30 @@ class Handler(serveweb.Handler):
             self.send_json({"error": msg("offre_sdp_invalide")}, 400)
             return
 
-        if not MODULE_SLOT.acquire(blocking=False):
-            message = _slot_occupe_message()
+        multi = payload.get("multi_live") is True
+        refusal = None
+        if multi:
+            # Resolve the camera server-side. Paired cameras may share a
+            # network ID; the experimental limit is per physical camera.
+            def resolve_camera(blink):
+                async def run():
+                    sync, camera = BLINK.find_camera(blink, name)
+                    return camera_key(sync, getattr(camera, "name", None) or name, camera)
+                return run()
+            try:
+                identity = BLINK.call(resolve_camera, timeout=30)
+                refusal = MULTI_LIVE_GATE.try_acquire(session_id, identity)
+                admitted = refusal is None
+            except Exception as error:
+                self.send_json({"error": str(error)}, 503)
+                return
+        else:
+            admitted = MODULE_SLOT.acquire(blocking=False)
+        if not admitted:
+            message = (_slot_occupe_message() if not multi else
+                       f"Multi Live busy: {refusal}")
             _memoriser_erreur_direct(name, message, 409)
+            _journal_direct(name, message)
             self.send_json({"error": message}, 409)
             return
 
@@ -3290,14 +3323,20 @@ class Handler(serveweb.Handler):
             except Exception as error:
                 journal(msg("echec_liberation_verrou", erreur=f"{type(error).__name__}: {error}"))
             finally:
-                with DIRECT_WEBRTC_SESSION_LOCK:
-                    if DIRECT_WEBRTC_SESSION.get("session") is holder:
-                        DIRECT_WEBRTC_SESSION.clear()
-                    ENREGISTREMENT_DIRECT_ACTIF.clear()
-                    try:
-                        _slot_rendu()
-                    finally:
-                        MODULE_SLOT.release()
+                if multi:
+                    with DIRECT_WEBRTC_SESSION_LOCK:
+                        if MULTI_WEBRTC_SESSIONS.get(session_id) is holder:
+                            MULTI_WEBRTC_SESSIONS.pop(session_id, None)
+                    MULTI_LIVE_GATE.release(session_id)
+                else:
+                    with DIRECT_WEBRTC_SESSION_LOCK:
+                        if DIRECT_WEBRTC_SESSION.get("session") is holder:
+                            DIRECT_WEBRTC_SESSION.clear()
+                        ENREGISTREMENT_DIRECT_ACTIF.clear()
+                        try:
+                            _slot_rendu()
+                        finally:
+                            MODULE_SLOT.release()
 
         async def _nettoyer() -> None:
             try:
@@ -3334,9 +3373,15 @@ class Handler(serveweb.Handler):
             _purger_arrets_direct()
             annulee = session_id in DIRECT_ARRETS_RECENTS
             if not annulee:
-                DIRECT_WEBRTC_SESSION["session"] = holder
+                if multi:
+                    MULTI_WEBRTC_SESSIONS[session_id] = holder
+                else:
+                    DIRECT_WEBRTC_SESSION["session"] = holder
         if annulee:
-            MODULE_SLOT.release()
+            if multi:
+                MULTI_LIVE_GATE.release(session_id)
+            else:
+                MODULE_SLOT.release()
             self.send_json({"error": msg("tentative_annulee")}, 409)
             return
 
@@ -3350,13 +3395,15 @@ class Handler(serveweb.Handler):
                 future.result(timeout=45)
 
         try:
-            _slot_pris("direct WebRTC", name)
+            if not multi:
+                _slot_pris("direct WebRTC", name)
+                ENREGISTREMENT_DIRECT_ACTIF.clear()
             journal("direct WebRTC commence")
-            ENREGISTREMENT_DIRECT_ACTIF.clear()
             _effacer_erreur_direct()
-            holder["lock"] = blink_engine.hub_lock("direct", attente=ATTENTE_HUB_MAX_SECONDS)
-            holder["lock"].__enter__()
-            holder["lock_entered"] = True
+            if not multi:
+                holder["lock"] = blink_engine.hub_lock("direct", attente=ATTENTE_HUB_MAX_SECONDS)
+                holder["lock"].__enter__()
+                holder["lock_entered"] = True
             if holder["arret"].is_set():
                 raise concurrent.futures.CancelledError()
 
@@ -3390,7 +3437,7 @@ class Handler(serveweb.Handler):
                             stream.url, offer_sdp, offer_type, _fermer,
                             ffmpeg=self.ffmpeg,
                             chemin_enregistrement=lambda: _chemin_enregistrement_direct(camera.name),
-                            enregistrement_actif=ENREGISTREMENT_DIRECT_ACTIF.is_set,
+                            enregistrement_actif=(lambda: False) if multi else ENREGISTREMENT_DIRECT_ACTIF.is_set,
                             journal=journal,
                         ))
                         try:
@@ -5055,6 +5102,7 @@ __CSS__
 <body>
 <header>
   <h1>__ENTETE__<span class="v">__VERSION__ (<span id="pidServeur"></span>)</span></h1>
+  <a class="act" href="/?mode=multi#multi-live" title="Open the experimental two-camera view">Multi Live V3.2</a>
   <select id="view">
     <option value="live" data-i18n="view.live">Directs Vues</option>
     <option value="direct" data-i18n="view.direct">Directs Enregistrements</option>
