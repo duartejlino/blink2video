@@ -1972,19 +1972,21 @@ let multiViewPair = [];
 let multiViewMode = "dual";
 let multiViewFrame = 0;
 let multiViewStartGeneration = 0;
-let multiViewCalibration = { overlap: 15, offset: 0, scale: 100, swap: false };
+let multiViewCalibration = { overlap: 15, offset: 0, scale: 100, feather: 20, swap: false };
+let multiViewSavedPair = [];
 try {
   const saved = JSON.parse(localStorage.getItem(MULTI_VIEW_CAL) || "null");
   if (saved && typeof saved === "object") {
-    for (const [key, min, max] of [["overlap", 0, 60], ["offset", -25, 25], ["scale", 75, 125]]) {
+    for (const [key, min, max] of [["overlap", 0, 60], ["offset", -25, 25], ["scale", 75, 125], ["feather", 0, 100]]) {
       if (Number.isFinite(saved[key])) multiViewCalibration[key] = Math.min(max, Math.max(min, saved[key]));
     }
     multiViewCalibration.swap = saved.swap === true;
+    if (Array.isArray(saved.pair) && saved.pair.length === 2 && saved.pair.every(k => typeof k === "string")) multiViewSavedPair = saved.pair;
   }
 } catch (_) { /* browser-local calibration only */ }
 
 function multiViewSave() {
-  try { localStorage.setItem(MULTI_VIEW_CAL, JSON.stringify(multiViewCalibration)); } catch (_) {}
+  try { localStorage.setItem(MULTI_VIEW_CAL, JSON.stringify({ ...multiViewCalibration, pair: multiViewPair })); } catch (_) {}
 }
 
 function renderMultiLivePanel(entries) {
@@ -1994,21 +1996,27 @@ function renderMultiLivePanel(entries) {
   multiViewFrame = 0;
   // Exactly two explicitly selected cameras are used by the panorama.
   const defaultPair = entries.slice(0, 2).map(e => e.c.key);
-  multiViewPair = multiViewPair.length === 2 &&
-    multiViewPair.every(key => entries.some(e => e.c.key === key)) ? multiViewPair : defaultPair;
+  const validPair = pair => pair.length === 2 && pair[0] !== pair[1] && pair.every(key => entries.some(e => e.c.key === key));
+  multiViewPair = validPair(multiViewPair) ? multiViewPair : validPair(multiViewSavedPair) ? [...multiViewSavedPair] : defaultPair;
+  if (multiViewCalibration.swap && multiViewPair.length === 2) {
+    multiViewPair.reverse();
+    multiViewCalibration.swap = false;
+    multiViewSave();
+  }
   const options = entries.map(e => '<option value="' + h(e.c.key) + '">' + h(e.c.name) + '</option>').join("");
   list.innerHTML = '<section id="multiViewPanel" aria-label="Multi Live">' +
-    '<div class="multi-toolbar"><strong>Multi Live V3</strong>' +
+    '<div class="multi-toolbar"><strong>Multi Live V3.2</strong>' +
     '<label>Left <select id="multiLeft">' + options + '</select></label>' +
     '<label>Right <select id="multiRight">' + options + '</select></label>' +
-    '<button id="multiStart">Start both</button><button id="multiStop">Stop both</button>' +
+    '<button id="multiSwap">Swap</button><button id="multiStart">Start both</button><button id="multiStop">Stop both</button>' +
     '<button id="multiDual">Dual View</button><button id="multiPano">Panorama (beta)</button>' +
     '<button id="multiTV">TV Mode</button></div>' +
     '<div id="multiCalibration" class="multi-toolbar" hidden>' +
     '<label>Overlap <input id="multiOverlap" type="range" min="0" max="60" step="1"><output id="multiOverlapValue"></output></label>' +
     '<label>Vertical <input id="multiOffset" type="range" min="-25" max="25" step="1"><output id="multiOffsetValue"></output></label>' +
     '<label>Right scale <input id="multiScale" type="range" min="75" max="125" step="1"><output id="multiScaleValue"></output></label>' +
-    '<button id="multiSwap">Swap</button><button id="multiReset">Reset</button></div>' +
+    '<label>Blend width <input id="multiFeather" type="range" min="0" max="100" step="1"><output id="multiFeatherValue"></output></label>' +
+    '<button id="multiReset">Reset</button></div>' +
     '<div id="multiStatus" role="status" aria-live="polite"></div>' +
     '<div id="multiGrid" class="multi-grid">' +
     entries.map(e => cameraCard(e.c, e.armed)).join("") + '</div>' +
@@ -2018,17 +2026,19 @@ function renderMultiLivePanel(entries) {
     $("multiLeft").value = multiViewPair[0];
     $("multiRight").value = multiViewPair[1];
   }
-  $("multiLeft").onchange = $("multiRight").onchange = () => {
-    const pair = [$("multiLeft").value, $("multiRight").value];
-    if (!pair[0] || !pair[1] || pair[0] === pair[1] || nomsDirectsActifs().length) {
-      $("multiLeft").value = multiViewPair[0] || "";
-      $("multiRight").value = multiViewPair[1] || "";
-      $("multiStatus").textContent = "Choose two different cameras after stopping live view.";
-      return;
-    }
-    multiViewPair = pair;
-    multiViewApplyOrder();
-  };
+  for (const [id, side] of [["multiLeft", 0], ["multiRight", 1]]) {
+    $(id).onchange = () => {
+      const pair = multiViewSelectPair(multiViewPair, side, $(id).value);
+      if (nomsDirectsActifs().length && pair.some(key => !multiViewPair.includes(key))) {
+        $("multiStatus").textContent = "Stop both before choosing a different camera.";
+        multiViewApplyOrder();
+        return;
+      }
+      multiViewPair = pair;
+      multiViewApplyOrder();
+      multiViewSave();
+    };
+  }
   $("multiStart").onclick = multiViewStartBoth;
   $("multiStop").onclick = () => {
     multiViewStartGeneration++;
@@ -2038,7 +2048,7 @@ function renderMultiLivePanel(entries) {
   $("multiPano").onclick = () => multiViewSetMode("panorama");
   $("multiTV").onclick = multiViewEnterTV;
   $("multiExitTV").onclick = multiViewExitTV;
-  for (const [id, key] of [["multiOverlap", "overlap"], ["multiOffset", "offset"], ["multiScale", "scale"]]) {
+  for (const [id, key] of [["multiOverlap", "overlap"], ["multiOffset", "offset"], ["multiScale", "scale"], ["multiFeather", "feather"]]) {
     $(id).oninput = () => {
       multiViewCalibration[key] = Number($(id).value);
       multiViewUpdateControls();
@@ -2046,12 +2056,12 @@ function renderMultiLivePanel(entries) {
     };
   }
   $("multiSwap").onclick = () => {
-    multiViewCalibration.swap = !multiViewCalibration.swap;
+    multiViewPair.reverse();
     multiViewApplyOrder();
     multiViewSave();
   };
   $("multiReset").onclick = () => {
-    multiViewCalibration = { overlap: 15, offset: 0, scale: 100, swap: false };
+    multiViewCalibration = { overlap: 15, offset: 0, scale: 100, feather: 20, swap: false };
     multiViewUpdateControls();
     multiViewApplyOrder();
     multiViewSave();
@@ -2066,18 +2076,30 @@ function renderMultiLivePanel(entries) {
 }
 
 function multiViewUpdateControls() {
-  for (const [id, key] of [["multiOverlap", "overlap"], ["multiOffset", "offset"], ["multiScale", "scale"]]) {
+  for (const [id, key] of [["multiOverlap", "overlap"], ["multiOffset", "offset"], ["multiScale", "scale"], ["multiFeather", "feather"]]) {
     $(id).value = multiViewCalibration[key];
     $(id + "Value").textContent = multiViewCalibration[key] + "%";
   }
 }
 
+function multiViewSelectPair(pair, side, key) {
+  if (pair.length !== 2 || !key || (side !== 0 && side !== 1)) return [...pair];
+  const next = [...pair];
+  if (key === pair[1 - side]) next[1 - side] = pair[side];
+  next[side] = key;
+  return next;
+}
+
 function multiViewOrderedPair() {
-  return multiViewCalibration.swap ? [...multiViewPair].reverse() : [...multiViewPair];
+  return [...multiViewPair];
 }
 
 function multiViewApplyOrder() {
   const pair = multiViewOrderedPair();
+  if (pair.length === 2) {
+    $("multiLeft").value = pair[0];
+    $("multiRight").value = pair[1];
+  }
   for (const card of $("multiGrid").children) {
     const live = card.querySelector(".live");
     const index = pair.findIndex(key => live && live.id === "live-" + cssId(key));
@@ -2142,6 +2164,12 @@ function multiViewGeometry(leftRatio, rightRatio, calibration, height = 540) {
     width: lw + rw - overlap, height };
 }
 
+function multiViewBlendAlpha(x, overlap, feather) {
+  const width = overlap * Math.max(0, Math.min(100, feather)) / 100;
+  if (width === 0) return x < overlap / 2 ? 0 : 1;
+  return Math.max(0, Math.min(1, (x - (overlap - width) / 2) / width));
+}
+
 function multiViewDraw() {
   const canvas = $("multiCanvas");
   if (!canvas || multiViewMode !== "panorama" || !$("multiViewPanel")) {
@@ -2168,7 +2196,8 @@ function multiViewDraw() {
       const strip = 4;
       for (let x = 0; x < g.overlap; x += strip) {
         const w = Math.min(strip, g.overlap - x);
-        ctx.globalAlpha = (x + w / 2) / g.overlap;
+        ctx.globalAlpha = multiViewBlendAlpha(x + w / 2, g.overlap, multiViewCalibration.feather);
+        if (ctx.globalAlpha === 0) continue;
         ctx.drawImage(right, x * right.videoWidth / g.rw, 0,
           w * right.videoWidth / g.rw, right.videoHeight,
           g.rx + x, g.dy, w, g.rh);
