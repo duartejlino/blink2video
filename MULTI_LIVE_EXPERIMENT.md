@@ -1,6 +1,6 @@
 # Multi Live — experimental proof of concept
 
-This branch adds an opt-in WebRTC test for two cameras on distinct Blink networks. It is not a stable release and does not implement stitching.
+This branch adds an opt-in WebRTC test for two distinct cameras, including paired cameras on the same Blink network. It is not a stable release and does not implement stitching.
 
 ## Test on a personal Windows PC
 
@@ -13,7 +13,7 @@ This branch adds an opt-in WebRTC test for two cameras on distinct Blink network
 ## Design and limits
 
 - Existing authenticated WebRTC API, session-specific stop and existing per-camera browser state. No new remote access, no additional recording, no modifications to authentication or network exposure.
-- Two different resolved network IDs only. Shared existing module semaphore and on-disk hub lock held until the last session ends, so ordinary commands remain excluded. The non-experimental path and MSE retain original behavior.
-- Recording disabled in experimental mode. A third camera or duplicate network is rejected. Server may still reject the second stream: the Blink cloud behavior has not been tested in this client.
+- Two different server-resolved camera identities only; a shared network ID is permitted in this opt-in experiment. Shared existing module semaphore and on-disk hub lock held until the last session ends, so ordinary commands remain excluded. The non-experimental path and MSE retain original behavior.
+- Recording disabled in experimental mode. A third camera or duplicate camera is rejected. Server may still reject the second stream: the Blink cloud behavior has not been tested in this client.
 - Not yet a TV layout, not a 180-degree stitched image, and no Alexa automation.
 - Unit tests cover the admission gate only. Existing CI should be checked for regressions. Hardware tests must happen outside CI. No account data or camera images should be posted in this public repository.
