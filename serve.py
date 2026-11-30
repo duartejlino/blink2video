@@ -3277,16 +3277,19 @@ class Handler(serveweb.Handler):
             return
 
         multi = payload.get("multi_live") is True
+        refusal = None
         if multi:
-            # Resolve the actual network server-side, never trust a client ID.
-            def resolve_network(blink):
+            # Resolve the camera server-side. Paired cameras may share a
+            # network ID; the experimental limit is per physical camera.
+            def resolve_camera(blink):
                 async def run():
-                    sync, _ = BLINK.find_camera(blink, name)
-                    return str(getattr(sync, "network_id", "") or "")
+                    sync, camera = BLINK.find_camera(blink, name)
+                    return camera_key(sync, getattr(camera, "name", None) or name, camera)
                 return run()
             try:
-                network = BLINK.call(resolve_network, timeout=30)
-                admitted = MULTI_LIVE_GATE.acquire(session_id, network)
+                identity = BLINK.call(resolve_camera, timeout=30)
+                refusal = MULTI_LIVE_GATE.try_acquire(session_id, identity)
+                admitted = refusal is None
             except Exception as error:
                 self.send_json({"error": str(error)}, 503)
                 return
@@ -3294,8 +3297,9 @@ class Handler(serveweb.Handler):
             admitted = MODULE_SLOT.acquire(blocking=False)
         if not admitted:
             message = (_slot_occupe_message() if not multi else
-                       "Multi Live busy: maximum two distinct Blink networks")
+                       f"Multi Live busy: {refusal}")
             _memoriser_erreur_direct(name, message, 409)
+            _journal_direct(name, message)
             self.send_json({"error": message}, 409)
             return
 
