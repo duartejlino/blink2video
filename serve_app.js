@@ -1261,6 +1261,10 @@ function renderLive() {
     (n, s) => n + camerasVisibles(s).filter((c) => c.armed).length, 0);
   $("count").textContent = tf("live.count", { n: cameras, m: armed });
 
+  if (typeof location !== "undefined" && location.hash === "#multi-live" && !system.webrtc) {
+    $("list").innerHTML = `<p class="empty">Multi Live requires WebRTC. In Settings → Video, select WebRTC and disable camera audio, then restart.</p>`;
+    return;
+  }
   if (typeof multiLiveEnabled === "function" && multiLiveEnabled()) {
     renderMultiLivePanel(system.systems.flatMap(s =>
       camerasVisibles(s).map(c => ({ c, armed: s.armed }))));
@@ -3902,7 +3906,7 @@ $("authOk").onclick = async () => {
     if (parametres.get("login") === "1") {
       parametres.delete("login");
       const suite = parametres.toString();
-      history.replaceState(null, "", location.pathname + (suite ? `?${suite}` : ""));
+      history.replaceState(null, "", location.pathname + (suite ? `?${suite}` : "") + location.hash);
     }
     if (authResolve) { authResolve(true); authResolve = null; }
   } else if (result.status === "2fa") {
@@ -4519,7 +4523,7 @@ function attendreFinConfigurationInitiale() {
         clearInterval(attenteInitiale);
         clearTimeout(delaiInitial);
         // Retirer ?setup=1 pour ne pas rouvrir les réglages déjà validés.
-        location.href = location.pathname;
+        location.href = location.pathname + location.hash;
       }
     } catch (erreur) { /* coupure attendue entre les deux serveurs */ }
   }, 1000);
@@ -4707,7 +4711,7 @@ load();
     if (exige) {
       await ouvrirReglages(true);
     } else {
-      history.replaceState(null, "", location.pathname);
+      history.replaceState(null, "", location.pathname + location.hash);
     }
   }
 })();
