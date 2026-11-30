@@ -166,8 +166,9 @@ def msg(cle: str, **valeurs) -> str:
     return runtime.traduire(LIBELLES, cle, **valeurs)
 
 
-DEPOT = "nico579/blink2video"
-CACHE = Path(".blink_maj.json")
+# Fork builds must never replace themselves with upstream releases.
+DEPOT = "duartejlino/blink2video"
+CACHE = Path(".blink_maj_multi_live.json")
 # Une heure. Six heures faisaient attendre une version publiée jusqu'à une
 # demi-journée (issue #35) ; une question par heure reste loin des soixante
 # que l'API de GitHub accorde par heure et par adresse sans compte. Pour ne
